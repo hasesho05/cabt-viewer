@@ -27,7 +27,11 @@ export async function loadAgentOptions(): Promise<AgentOption[]> {
 }
 
 export async function loadGameLogs(): Promise<GameLogEntry[]> {
-  return loadJsonList<GameLogEntry>('/game-logs/logs.json', 'logs');
+  const [bundledLogs, artifactLogs] = await Promise.all([
+    loadJsonList<GameLogEntry>('/game-logs/logs.json', 'logs'),
+    loadJsonList<GameLogEntry>('/cabt-artifacts/logs.json', 'logs'),
+  ]);
+  return uniqueGameLogs([...artifactLogs, ...bundledLogs]);
 }
 
 async function loadJsonList<T extends { id?: unknown }>(url: string, key: string): Promise<T[]> {
@@ -45,4 +49,15 @@ async function loadJsonList<T extends { id?: unknown }>(url: string, key: string
     throw new Error(`${url}: expected an array or { "${key}": [...] }`);
   }
   return list.filter((item): item is T => !!item && typeof item === 'object' && typeof item.id === 'string');
+}
+
+function uniqueGameLogs(logs: GameLogEntry[]): GameLogEntry[] {
+  const seen = new Set<string>();
+  return logs.filter((log) => {
+    if (seen.has(log.id)) {
+      return false;
+    }
+    seen.add(log.id);
+    return true;
+  });
 }

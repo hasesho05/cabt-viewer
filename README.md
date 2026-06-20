@@ -40,6 +40,21 @@ http://localhost:5173/?view=replay&replayUrl=https://example.com/cabt-replay.jso
 Replay viewing does not require Python, Docker, Kaggle native libraries, or a
 local agent.
 
+## このリポジトリでの使い方
+
+この `cabt-viewer/` は
+[`charlielockyer-rice/cabt-viewer`](https://github.com/charlielockyer-rice/cabt-viewer)
+のMIT licensed codeをvendored copyとして取り込んだものです。このリポジトリ固有の差分として、
+`ptcg.replay.v1` のReplay JSONをCABT viewerの `ReplaySnapshot` へ変換するadapterを追加しています。
+
+```bash
+make devtools-sample-replay
+make cabt-viewer-ui
+```
+
+`make devtools-sample-replay` は `data/processed/devtools/replays/` にReplayを保存し、
+`public/cabt-artifacts/` へ同期します。同期されたファイルはgitignore対象です。
+
 ## Run Local CABT Play
 
 Local play requires the Kaggle-provided sample submission files:
@@ -136,6 +151,8 @@ understands:
 - Kaggle environment replay contexts where `environment.steps[0][0]` contains
   CABT `visualize` frames.
 - Lower-level local runner JSON with a top-level `visualize` array.
+- このリポジトリの `ptcg.replay.v1` JSON。各stepのraw CABT observationは
+  `steps[].observation` に入る。
 - Live CABT observations from `cg.game.battle_start` / `battle_select`.
 
 The local engine bridge follows the official agent interaction shape:

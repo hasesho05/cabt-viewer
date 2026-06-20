@@ -97,8 +97,44 @@ type CabtRunnerJson = {
   steps?: Array<{ index?: number; action?: unknown; observation?: unknown }>;
 };
 
+type PtcgReplayJson = {
+  schemaVersion?: string;
+  metadata?: {
+    matchId?: string;
+    agents?: unknown;
+    deckNames?: unknown;
+    createdAt?: string;
+  };
+  steps?: PtcgReplayStep[];
+  result?: {
+    winner?: unknown;
+    turns?: unknown;
+  };
+  extensions?: unknown;
+};
+
+type PtcgReplayStep = {
+  index?: number;
+  player?: number;
+  observation?: unknown;
+  selectedAction?: unknown;
+  selectedOptions?: unknown;
+  analysis?: unknown;
+  extensions?: unknown;
+};
+
+type PtcgObservation = {
+  logs: unknown[];
+  current: Record<string, unknown>;
+  select: Record<string, unknown> | null;
+};
+
 const cardDatabase = new Map<number, CardRow>((cardRows as CardRow[]).map((card) => [card.id, card]));
 const attackDatabase = new Map<number, AttackRow>((attackRows as AttackRow[]).map((attack) => [attack.attackId, attack]));
+
+export function replayJsonToSnapshot(input: unknown): ReplaySnapshot {
+  return isPtcgReplay(input) ? ptcgReplayToSnapshot(input) : cabtReplayToSnapshot(input);
+}
 
 export function cabtReplayToSnapshot(input: unknown): ReplaySnapshot {
   const visualFrames = extractVisualizeFrames(input);
@@ -154,6 +190,90 @@ export function cabtReplayToSnapshot(input: unknown): ReplaySnapshot {
   };
 }
 
+export function ptcgReplayToSnapshot(input: unknown): ReplaySnapshot {
+  if (!isPtcgReplay(input)) {
+    throw new Error('PTCG replay did not use schemaVersion ptcg.replay.v1.');
+  }
+
+  const replaySteps = Array.isArray(input.steps) ? input.steps : [];
+  if (!replaySteps.length) {
+    throw new Error('PTCG replay did not include steps.');
+  }
+
+  const players = ptcgPlayerNames(input);
+  const views: GameView[] = [];
+  const steps: ReplayStep[] = [];
+  let logId = 1;
+
+  replaySteps.forEach((rawStep, fallbackIndex) => {
+    const observation = normalizePtcgObservation(rawStep.observation);
+    const stepLogs = ptcgLogsToViews(observation.logs, logId);
+    logId += stepLogs.length;
+
+    const frame: CabtVisualizeFrame = {
+      logs: [],
+      select: observation.select,
+      selected: rawStep.selectedOptions,
+      action: rawStep.selectedAction,
+      obs: observation,
+      current: normalizePtcgCurrent(observation.current, rawStep.player),
+    };
+    const view = frameToGameView(frame, players, stepLogs);
+    view.events = [{
+      observation,
+      selectedAction: rawStep.selectedAction,
+      selectedOptions: rawStep.selectedOptions,
+      analysis: rawStep.analysis,
+      extensions: rawStep.extensions,
+    }];
+    views.push(view);
+
+    const index = Number.isFinite(rawStep.index) ? Number(rawStep.index) : fallbackIndex;
+    steps.push({
+      index,
+      label: ptcgStepLabel(rawStep, observation),
+      stateIndex: fallbackIndex,
+      actionIndex: fallbackIndex,
+      sequence: fallbackIndex,
+      turn: view.turn,
+      phase: view.phase,
+      activePlayerIndex: view.activePlayerIndex,
+      type: String(observation.select?.type ?? 'ptcg-step'),
+      payload: {
+        observation,
+        selectedAction: rawStep.selectedAction ?? [],
+        selectedOptions: rawStep.selectedOptions ?? [],
+        analysis: rawStep.analysis ?? null,
+        extensions: rawStep.extensions ?? {},
+      },
+    });
+  });
+
+  const matchId = input.metadata?.matchId || 'ptcg-local-replay';
+  const finalView = views.at(-1);
+  const winner = numberOrUndefined(input.result?.winner)
+    ?? (typeof finalView?.winner === 'number' ? finalView.winner : -1);
+  const resultTurns = numberOrUndefined(input.result?.turns);
+
+  return {
+    id: matchId,
+    name: `PTCG replay ${matchId}`,
+    created: parseCreatedAt(input.metadata?.createdAt),
+    players: players.map((name, index) => ({ userId: index, name })),
+    winner,
+    stateCount: views.length,
+    actionCount: steps.length,
+    turnCount: resultTurns ?? Math.max(...views.map((view) => view.turn), 0),
+    cardNames: [...new Set([...cardDatabase.values()].map((card) => card.name))],
+    views,
+    steps,
+  };
+}
+
+function isPtcgReplay(input: unknown): input is PtcgReplayJson {
+  return isRecord(input) && input.schemaVersion === 'ptcg.replay.v1';
+}
+
 function extractVisualizeFrames(input: unknown): CabtVisualizeFrame[] {
   const runnerFrames = (input as CabtRunnerJson)?.visualize;
   if (Array.isArray(runnerFrames)) {
@@ -180,6 +300,170 @@ function extractVisualizeFrames(input: unknown): CabtVisualizeFrame[] {
   }
 
   return [];
+}
+
+function normalizePtcgObservation(observation: unknown): PtcgObservation {
+  const record = isRecord(observation) ? observation : {};
+  const logs = Array.isArray(record.logs) ? record.logs : [];
+  return {
+    logs,
+    current: isRecord(record.current) ? record.current : {},
+    select: isRecord(record.select) ? record.select : null,
+  };
+}
+
+function normalizePtcgCurrent(current: Record<string, unknown>, player: number | undefined): CabtVisualizeFrame['current'] {
+  const rawPlayers = Array.isArray(current.players) ? current.players : [];
+  return {
+    turn: numberOr(current.turn, 0),
+    yourIndex: clampPlayerIndex(numberOr(current.yourIndex, player ?? 0)),
+    result: numberOr(current.result, -1),
+    stadium: cardRefArray(current.stadium),
+    players: [
+      normalizePtcgPlayer(rawPlayers[0]),
+      normalizePtcgPlayer(rawPlayers[1]),
+    ],
+  };
+}
+
+function normalizePtcgPlayer(input: unknown): CabtPlayerFrame {
+  const player = isRecord(input) ? input : {};
+  const hand = cardRefArray(player.hand);
+  return {
+    active: cardRefArray(player.active),
+    bench: cardRefArray(player.bench),
+    benchMax: numberOr(player.benchMax, 5),
+    deckCount: numberOr(player.deckCount, 0),
+    discard: cardRefArray(player.discard),
+    hand,
+    handCount: numberOr(player.handCount, hand.length),
+    prize: prizeRefs(player.prize),
+    poisoned: player.poisoned === true,
+    burned: player.burned === true,
+    asleep: player.asleep === true,
+    paralyzed: player.paralyzed === true,
+    confused: player.confused === true,
+  };
+}
+
+function cardRefArray(value: unknown): CabtPokemonRef[] {
+  if (Array.isArray(value)) {
+    return value.filter(isRecord).map((card) => card as CabtPokemonRef);
+  }
+  if (isRecord(value)) {
+    return [value as CabtPokemonRef];
+  }
+  return [];
+}
+
+function prizeRefs(value: unknown): Array<CabtCardRef | null> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map((item) => isRecord(item) ? item as CabtCardRef : null);
+}
+
+function ptcgLogsToViews(entries: unknown[], startId: number): LogView[] {
+  return entries.map((entry, offset) => ({
+    id: startId + offset,
+    message: ptcgLogMessage(entry),
+    params: entry,
+  }));
+}
+
+function ptcgLogMessage(entry: unknown): string {
+  if (typeof entry === 'string') {
+    return entry;
+  }
+  if (isRecord(entry)) {
+    return formatLog(entry);
+  }
+  return JSON.stringify(entry) ?? String(entry);
+}
+
+function ptcgStepLabel(step: PtcgReplayStep, observation: PtcgObservation): string {
+  const selectedOption = selectedOptionForStep(step, observation);
+  if (selectedOption) {
+    return selectedOption;
+  }
+
+  const latestLog = observation.logs.at(-1);
+  if (latestLog !== undefined) {
+    return ptcgLogMessage(latestLog);
+  }
+
+  const selectType = observation.select?.type;
+  if (selectType) {
+    return String(selectType);
+  }
+  return Number.isFinite(step.index) ? `Step ${step.index}` : 'PTCG replay step';
+}
+
+function selectedOptionForStep(step: PtcgReplayStep, observation: PtcgObservation): string {
+  const selectedOptions = Array.isArray(step.selectedOptions) ? step.selectedOptions : [];
+  const selected = selectedOptions[0];
+  if (selected !== undefined) {
+    return optionLabel(selected);
+  }
+
+  const actions = Array.isArray(step.selectedAction) ? step.selectedAction : [];
+  const firstAction = actions[0];
+  const options = Array.isArray(observation.select?.option) ? observation.select.option : [];
+  if (typeof firstAction === 'number' && firstAction >= 0 && firstAction < options.length) {
+    return optionLabel(options[firstAction]);
+  }
+  return '';
+}
+
+function optionLabel(option: unknown): string {
+  if (typeof option === 'string') {
+    return option;
+  }
+  if (isRecord(option)) {
+    const type = option.type ? String(option.type) : '';
+    const context = option.context ? String(option.context) : '';
+    return [type, context].filter(Boolean).join(' · ') || JSON.stringify(option);
+  }
+  return option === undefined ? '' : String(option);
+}
+
+function ptcgPlayerNames(replay: PtcgReplayJson): string[] {
+  const agents = Array.isArray(replay.metadata?.agents) ? replay.metadata.agents : [];
+  if (agents.length) {
+    return [
+      String(agents[0] ?? 'Player 1'),
+      String(agents[1] ?? 'Player 2'),
+    ];
+  }
+  return ['Player 1', 'Player 2'];
+}
+
+function parseCreatedAt(createdAt: string | undefined): number {
+  if (!createdAt) {
+    return Date.now();
+  }
+  const parsed = Date.parse(createdAt);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === '') {
+    return fallback;
+  }
+  const numberValue = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(numberValue) ? numberValue : fallback;
+}
+
+function numberOrUndefined(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') {
+    return undefined;
+  }
+  const numberValue = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(numberValue) ? numberValue : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function frameToGameView(frame: CabtVisualizeFrame, playerNamesForReplay: string[], logs: LogView[]): GameView {

@@ -1,6 +1,6 @@
 import type { GameView } from '../lib/game/types';
 import type { ReplaySnapshot, ReplayStep } from '../lib/game/replay';
-import { cabtReplayToSnapshot } from '../lib/cabt/cabtReplay';
+import { replayJsonToSnapshot } from '../lib/cabt/cabtReplay';
 
 class ReplayStore {
   replay = $state<ReplaySnapshot | null>(null);
@@ -172,7 +172,7 @@ async function loadCabtReplay(id: string): Promise<ReplaySnapshot> {
         failures.push(`${url}: ${response.status}`);
         continue;
       }
-      return cabtReplayToSnapshot(await response.json());
+      return replayJsonToSnapshot(await response.json());
     } catch (error) {
       failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
     }

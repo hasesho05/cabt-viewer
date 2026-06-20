@@ -13,11 +13,6 @@ export default defineConfig({
         target: 'http://localhost:8095',
         changeOrigin: true,
       },
-      '/cabt-artifacts': {
-        target: 'http://localhost:8765',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/cabt-artifacts/, ''),
-      },
     },
   },
 });

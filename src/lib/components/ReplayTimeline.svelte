@@ -55,8 +55,7 @@
     if (payload === null || payload === undefined) {
       return '';
     }
-    const json = JSON.stringify(payload);
-    return json.length > 180 ? `${json.slice(0, 177)}...` : json;
+    return JSON.stringify(payload, null, 2);
   }
 </script>
 
@@ -324,7 +323,7 @@
 
   pre {
     margin: 0;
-    max-height: 66px;
+    max-height: 180px;
     overflow: auto;
     color: var(--text-secondary);
     white-space: pre-wrap;
